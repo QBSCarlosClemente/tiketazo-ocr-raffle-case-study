@@ -11,11 +11,11 @@
 
 ## El Problema
 
-Cafetería con programa de rifas para fidelización de clientes:
+Cafetería con programa de rifas para fidelización:
 
 - **POS existente no captura datos** del cliente — cero base de datos para marketing
 - **Validación manual de tickets** lenta, propensa a fraude y errores
-- **Sorteos sin trazabilidad** ni transparencia — desconfianza de participantes
+- **Sorteos sin trazabilidad** ni transparencia
 - **Imposibilidad de reutilizar** el sistema para diferentes campañas
 
 ## La Solución
@@ -29,53 +29,86 @@ Sistema 100% serverless con OCR automático vía Azure AI Document Intelligence,
 
 ## Arquitectura Serverless
 
-```
-┌─────────────────────────────────────────────────────────┐
-│                CLIENTE (Next.js SSR)                     │
-│  1. Escanea rifa    2. Captura foto    3. Registra datos│
-│     desde celular      del ticket         nombre/tel    │
-└──────────────────────────┬──────────────────────────────┘
-                           │ HTTPS
-┌──────────────────────────▼──────────────────────────────┐
-│               AZURE FUNCTIONS (Serverless)               │
-│                                                          │
-│  ┌──────────────┐    ┌───────────────┐    ┌───────────┐│
-│  │  Registration │───▶│   OCR Engine  │───▶│ Antifraude││
-│  │   Function    │    │  (AI Doc Int) │    │  (Hash)   ││
-│  └──────────────┘    └───────────────┘    └─────┬─────┘│
-│                                                  │      │
-│  ┌──────────────┐    ┌───────────────┐          │      │
-│  │   Sorteo     │    │   Campaign    │◀─────────┘      │
-│  │  (RNG Crypto)│    │   Manager     │                  │
-│  └──────────────┘    └───────────────┘                  │
-└──────────────────────────┬──────────────────────────────┘
-                           │
-┌──────────────────────────▼──────────────────────────────┐
-│          PostgreSQL (Neon - Serverless DB)                │
-│  ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌────────────┐│
-│  │Campaigns │ │ Tickets  │ │  Users   │ │  Draws     ││
-│  └──────────┘ └──────────┘ └──────────┘ └────────────┘│
-└─────────────────────────────────────────────────────────┘
+```mermaid
+graph TB
+    subgraph "📱 Cliente — Next.js SSR"
+        REG["Registro<br/>de Rifa"]
+        PHOTO["📸 Captura<br/>foto ticket"]
+        STATUS["Consulta<br/>de estado"]
+    end
+
+    subgraph "⚡ Azure Functions — Serverless"
+        FN_REG["Registration<br/>Function"]
+        FN_OCR["OCR Engine<br/>AI Doc Intelligence"]
+        FN_FRAUD["Antifraude<br/>pHash"]
+        FN_DRAW["Sorteo<br/>RNG Crypto"]
+        FN_CAMP["Campaign<br/>Manager"]
+    end
+
+    subgraph "🔗 Azure AI"
+        AI["Azure AI<br/>Document<br/>Intelligence"]
+    end
+
+    subgraph "💾 Datos"
+        PG[("PostgreSQL<br/>Neon Serverless")]
+        BLOB["Azure Blob<br/>Storage 📸"]
+    end
+
+    REG --> FN_REG
+    PHOTO --> FN_REG
+    FN_REG --> FN_OCR
+    FN_OCR --> AI
+    AI --> FN_OCR
+    FN_OCR --> FN_FRAUD
+    FN_FRAUD -->|"✅ Válido"| PG
+    FN_FRAUD -->|"❌ Fraude"| FN_REG
+    FN_REG --> BLOB
+    FN_DRAW --> PG
+    FN_CAMP --> PG
+    STATUS --> PG
+
+    style REG fill:#1e293b,stroke:#f97316,color:#f1f5f9
+    style PHOTO fill:#1e293b,stroke:#f97316,color:#f1f5f9
+    style STATUS fill:#1e293b,stroke:#f97316,color:#f1f5f9
+    style FN_REG fill:#334155,stroke:#38bdf8,color:#f1f5f9
+    style FN_OCR fill:#334155,stroke:#a855f7,color:#f1f5f9
+    style FN_FRAUD fill:#334155,stroke:#ef4444,color:#f1f5f9
+    style FN_DRAW fill:#334155,stroke:#22c55e,color:#f1f5f9
+    style FN_CAMP fill:#334155,stroke:#38bdf8,color:#f1f5f9
+    style AI fill:#7c3aed,stroke:#a855f7,color:#f1f5f9
+    style PG fill:#44403c,stroke:#f97316,color:#f1f5f9
+    style BLOB fill:#44403c,stroke:#f97316,color:#f1f5f9
 ```
 
-### Pipeline de Procesamiento de Ticket
-```
-Foto del ticket
-    │
-    ▼
-Azure AI Document Intelligence
-    │ Extrae: monto, folio, fecha, negocio
-    ▼
-Validación de reglas
-    │ ¿Monto mínimo? ¿Fecha válida? ¿Negocio correcto?
-    ▼
-Motor Antifraude (Hash Perceptual)
-    │ ¿Duplicado? ¿Manipulado? ¿Reutilizado?
-    ▼
-Aprobación automática o revisión manual
-    │
-    ▼
-Generación de boletos (1 boleto por cada $X de compra)
+---
+
+## Pipeline de Procesamiento
+
+```mermaid
+sequenceDiagram
+    participant U as 📱 Cliente
+    participant API as ⚡ Azure Function
+    participant OCR as 🧠 AI Doc Intelligence
+    participant FRAUD as 🔒 Antifraude
+    participant DB as 💾 PostgreSQL
+
+    U->>API: Foto del ticket + datos personales
+    API->>OCR: Procesar imagen
+
+    OCR-->>API: monto: $150, folio: 8847, fecha: 03/04
+
+    API->>API: ¿Monto mínimo? ¿Fecha válida?
+    
+    API->>FRAUD: Verificar hash perceptual
+    
+    alt Ticket duplicado/manipulado
+        FRAUD-->>API: ❌ Similitud > 85%
+        API-->>U: ❌ Ticket rechazado
+    else Ticket válido
+        FRAUD-->>API: ✅ Ticket único
+        API->>DB: Crear participación + boletos
+        API-->>U: ✅ Boleto #1004 generado
+    end
 ```
 
 ---
@@ -84,37 +117,38 @@ Generación de boletos (1 boleto por cada $X de compra)
 
 ### 1. Serverless para Costo Operativo Mínimo
 
-**Problema:** Una cafetería no puede pagar $200 USD/mes de infraestructura para un sistema de rifas.
+**Problema:** Una cafetería no puede pagar $200 USD/mes de infraestructura.
 
-**Decisión:** Arquitectura 100% serverless. Azure Functions se ejecutan solo cuando hay registros. Neon DB serverless escala a cero cuando no hay tráfico.
+**Decisión:** Arquitectura 100% serverless. Azure Functions se ejecutan solo cuando hay registros. Neon DB serverless escala a cero.
 
-**Resultado:** Costo operativo menor a $15 USD/mes para ~100 tickets semanales. El cliente paga menos que una línea telefónica.
+**Resultado:** Costo operativo menor a **$15 USD/mes** para ~100 tickets semanales.
 
-### 2. OCR con Azure AI Document Intelligence
+### 2. Motor Antifraude con Hash Perceptual
 
-**Problema:** Capturar manualmente monto, folio y fecha de cada ticket es lento y propenso a errores.
+```mermaid
+graph LR
+    IMG["📸 Imagen<br/>nueva"] --> HASH["Calcular<br/>pHash"]
+    HASH --> COMPARE{"Comparar vs<br/>todos los hashes<br/>existentes"}
+    COMPARE -->|"Similitud < 85%"| OK["✅ Ticket<br/>único"]
+    COMPARE -->|"Similitud ≥ 85%"| FRAUD["❌ Duplicado<br/>detectado"]
 
-**Decisión:** El cliente toma foto del ticket con su celular. Azure AI Document Intelligence extrae los campos automáticamente. Solo los casos donde la confianza del OCR es baja van a revisión manual.
+    OK --> REGISTER["Registrar<br/>participación"]
+    FRAUD --> REJECT["Rechazar<br/>+ log"]
 
-**Accuracy:** ~92% de tickets procesados sin intervención humana.
+    style OK fill:#22c55e,stroke:#16a34a,color:#fff
+    style FRAUD fill:#ef4444,stroke:#dc2626,color:#fff
+    style HASH fill:#7c3aed,stroke:#a855f7,color:#f1f5f9
+```
 
-### 3. Motor Antifraude con Hash Perceptual
+**Diferencia clave:** pHash detecta variaciones de la misma imagen (rotada, recortada, diferente iluminación). Un hash criptográfico (MD5/SHA) solo detecta archivos bit-a-bit idénticos.
 
-**Problema:** Participantes intentan registrar el mismo ticket múltiples veces, o manipular fotos de tickets.
+### 3. Sorteo Auditable con RNG Criptográfico
 
-**Decisión:** Cada imagen se convierte en un hash perceptual (pHash). Al registrar un nuevo ticket, se compara contra todos los hashes existentes. Similitud > 85% = ticket duplicado/manipulado.
+Proceso completamente auditable: base congelada (snapshot inmutable), número aleatorio con `crypto.getRandomValues()`, registro completo del proceso verificable por cualquier persona.
 
-**Diferencia con hash criptográfico:** pHash detecta variaciones de la misma imagen (rotada, recortada, con diferente iluminación). MD5/SHA solo detecta archivos idénticos bit a bit.
+### 4. OCR con Azure AI Document Intelligence
 
-### 4. Sorteo Auditable con RNG Criptográfico
-
-**Problema:** "La rifa está arreglada" — desconfianza natural de los participantes.
-
-**Decisión:** Proceso de sorteo completamente auditable:
-1. Base de participantes se congela (snapshot inmutable)
-2. Se genera número aleatorio con `crypto.getRandomValues()` (RNG criptográfico)
-3. Se registra seed, timestamp, participantes elegibles y ganador
-4. Cualquier persona puede verificar el resultado con los datos del registro
+Accuracy de ~92% de tickets procesados sin intervención humana. Solo los casos donde la confianza del OCR es baja van a revisión manual.
 
 ---
 
@@ -122,14 +156,19 @@ Generación de boletos (1 boleto por cada $X de compra)
 
 | Métrica | Resultado |
 |---------|-----------|
-| Validación de tickets | Automática al 92% — solo 8% requiere revisión |
-| Fraude detectado | Hash perceptual bloquea duplicados y manipulaciones |
+| Validación automática | 92% sin intervención humana |
+| Fraude detectado | pHash bloquea duplicados y manipulaciones |
 | Base de clientes | Cada participación genera registro para marketing |
 | Costo operativo | < $15 USD/mes (serverless) |
-| Tiempo de registro | < 30 segundos desde el celular del cliente |
+| Tiempo de registro | < 30 segundos desde el celular |
 
-### Escalabilidad
-Sistema diseñado como multi-campaign: diferentes reglas, premios y fechas por campaña. Reutilizable para cualquier negocio retail con tickets de compra.
+---
+
+## Lecciones Aprendidas
+
+1. **Serverless es ideal para cargas impredecibles**: Una rifa puede tener 5 registros o 500 en un día. Pay-per-execution elimina el desperdicio.
+2. **La confianza en el sorteo importa más que el premio**: Invertir en un proceso auditable generó más participación que aumentar el premio.
+3. **pHash > comparación visual humana**: El motor detecta manipulaciones que un humano no vería.
 
 ---
 
